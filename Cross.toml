@@ -1,0 +1,5 @@
+# The default cross image for x86_64-pc-windows-gnu ships an old mingw-w64 that
+# is missing GetHostNameW (referenced by newer Rust std), which fails linking.
+# The edge ("main") image has an updated mingw-w64 that provides it.
+[target.x86_64-pc-windows-gnu]
+image = "ghcr.io/cross-rs/x86_64-pc-windows-gnu:main"

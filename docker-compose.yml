@@ -1,0 +1,24 @@
+# Run the D&D host server on a Raspberry Pi (or any Linux/Docker host).
+#
+# If you built a tarball with build_pi.sh, first load it:  docker load -i dnd-pi.tar
+# Then:  docker compose up -d      (server at http://<host-ip>:8080)
+#
+# To build the image on the Pi itself instead of loading a tarball, uncomment
+# the `build:` line below and run `docker compose up -d --build`.
+services:
+  dnd:
+    image: dnd:pi
+    # build: .
+    container_name: dnd
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # Persistent "SD card": game state + uploaded maps survive restarts.
+      - dnd-data:/data
+    environment:
+      PORT: "8080"
+      RUST_LOG: "info,tower_http=info"
+
+volumes:
+  dnd-data:

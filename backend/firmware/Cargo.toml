@@ -1,0 +1,86 @@
+[package]
+name = "firmware"
+version = "0.1.0"
+edition = "2021"
+# NOT `license.workspace = true`: this crate is excluded from the workspace
+# (see root Cargo.toml) so it can't inherit workspace.package fields.
+license = "MIT"
+
+# NOTE: This crate is intentionally OUTSIDE the default cargo workspace (see the
+# root Cargo.toml `exclude`) because it only builds for `xtensa-esp32-none-elf`
+# with the `esp` toolchain. Build it from THIS directory so its `.cargo/config.toml`
+# and `rust-toolchain.toml` apply:
+#
+#     cd backend/firmware && cargo build --release
+#
+# Versions below target the ESP32 (Xtensa) esp-hal line available as of the esp
+# toolchain installed by `espup`. If `cargo build` reports API mismatches, run
+# `espup update` and bump these to the matching esp-hal release — the esp
+# ecosystem moves fast and the exact minor versions are the most likely thing to
+# need a nudge on your machine.
+
+[[bin]]
+name = "firmware"
+path = "src/main.rs"
+
+[features]
+# Default is the flash-only SMOKE-TEST image: no microSD required. WiFi
+# credentials are persisted to internal flash; game state/maps live in RAM.
+default = []
+# Real product image: store everything on a FAT microSD over SPI. Pins are set in
+# `sd.toml` (read by build.rs). Build with: `cargo build --release --features sd`.
+sd = ["dep:embedded-sdmmc", "dep:embedded-hal-bus", "dep:fugit"]
+
+[build-dependencies]
+# Host-side gzip of the embedded frontend at build time (see build.rs). Pure-Rust
+# backend so no system zlib is needed. The device serves these bytes as-is.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[dependencies]
+dnd-core = { path = "../core" }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+# --- ESP32 HAL + async runtime ---
+esp-hal = { version = "0.23", features = ["esp32"] }
+esp-hal-embassy = { version = "0.6", features = ["esp32"] }
+esp-backtrace = { version = "0.15", features = ["esp32", "panic-handler", "println"] }
+esp-println = { version = "0.13", features = ["esp32", "log"] }
+esp-alloc = "0.6"
+
+# --- WiFi (AP + STA) ---
+esp-wifi = { version = "0.12", features = ["esp32", "wifi", "utils"] }
+
+# --- Embassy async stack ---
+embassy-executor = { version = "0.7", features = ["task-arena-size-40960"] }
+embassy-time = "0.4"
+embassy-net = { version = "0.6", features = ["tcp", "udp", "dhcpv4", "dns", "proto-ipv4", "medium-ethernet"] }
+embassy-sync = "0.6"
+
+# --- SD card over SPI (only compiled with `--features sd`) ---
+embedded-sdmmc = { version = "0.8", default-features = false, optional = true }
+embedded-hal-bus = { version = "0.2", optional = true }
+fugit = { version = "0.3", optional = true } # frequency literals (`.kHz()`) for the SPI clock config
+
+# --- Flash-backed storage for the no-SD smoke image (WiFi creds persist here) ---
+esp-storage = { version = "0.4", features = ["esp32"] }
+embedded-storage = "0.3"
+
+# --- IO / glue ---
+embedded-io-async = "0.6"
+static_cell = "2"
+heapless = "0.8"
+log = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+
+# esp-storage's flash routines run from RAM with cycle-sensitive timing and
+# refuse to build below -O2. Optimize just this crate harder; the rest of the
+# image stays size-optimized.
+[profile.release.package.esp-storage]
+opt-level = 3
+
+[profile.dev.package.esp-storage]
+opt-level = 3

@@ -1,0 +1,24 @@
+# Build artifacts — rebuilt inside the image.
+target
+**/target
+node_modules
+**/node_modules
+frontend/dist
+
+# The firmware crate targets xtensa and is not part of the host build.
+backend/firmware
+
+# Local runtime data / dev SD cards — never bake these into the image.
+sdcard
+sdcard_dev
+*.local
+
+# Docs, assets, and VCS/editor cruft not needed to build.
+.git
+.gitignore
+*.md
+ESP32-Pinout.png
+.claude
+
+# The image tarball this build produces (avoid recursively including it).
+dnd-pi.tar

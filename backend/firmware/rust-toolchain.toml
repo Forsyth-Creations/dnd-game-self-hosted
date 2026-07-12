@@ -1,0 +1,5 @@
+# The ESP32 core is Xtensa, which needs Espressif's LLVM fork. `espup install`
+# creates this `esp` toolchain. (RISC-V ESP32 variants can use nightly instead,
+# but this project targets the Xtensa ESP32-WROOM on the ELEGOO board.)
+[toolchain]
+channel = "esp"

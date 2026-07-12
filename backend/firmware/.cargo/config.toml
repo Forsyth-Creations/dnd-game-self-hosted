@@ -1,0 +1,26 @@
+# Applies only when cargo is invoked from within backend/firmware, so the host
+# and core crates keep building on stable for the default x86_64 target.
+
+[build]
+target = "xtensa-esp32-none-elf"
+
+[target.xtensa-esp32-none-elf]
+# Flash + open a serial monitor on `cargo run`. `espflash` is installed via
+# `cargo install espflash`.
+# `--ignore-app-descriptor`: espflash 4.x expects the ESP-IDF app descriptor that
+# esp-hal 0.23 doesn't emit; skip that check for this bare-metal image.
+runner = "espflash flash --monitor --ignore-app-descriptor"
+# esp-hal's build scripts emit the linker scripts (linkall.x pulls in the memory
+# map + Xtensa exception/interrupt vectors); without this the runtime symbols
+# (`__exception`, `__level_N_interrupt`, ...) are undefined at link time.
+rustflags = [
+  "-C", "link-arg=-nostartfiles",
+  "-C", "link-arg=-Wl,-Tlinkall.x",
+]
+
+[unstable]
+# The xtensa target ships no precompiled std/core; build the core+alloc sysroot.
+build-std = ["core", "alloc"]
+
+[env]
+ESP_LOG = "info"

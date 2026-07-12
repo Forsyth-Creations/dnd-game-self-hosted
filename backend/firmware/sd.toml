@@ -1,0 +1,18 @@
+# GPIO pin assignment for the SPI-attached microSD card (ESP32).
+#
+# Only used when building the firmware with `--features sd`. Edit these to match
+# how your SD breakout is wired, then rebuild — build.rs reads this file and the
+# firmware selects the matching pins at compile time (esp-hal GPIOs are typed
+# singletons, so they can't be chosen at runtime).
+#
+# Defaults are the ELEGOO ESP32 "HSPI"-style wiring. Valid pins are 0-39;
+# note GPIO 34-39 are input-only, so only `miso` may use one of those.
+
+sck = 18
+mosi = 23
+miso = 19
+cs = 5
+
+# SPI clock in kHz. 400 kHz is the safe rate for card initialization; you can
+# raise it (e.g. 20000) once mounting is proven reliable on your board.
+freq_khz = 400

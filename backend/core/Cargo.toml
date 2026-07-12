@@ -1,0 +1,21 @@
+[package]
+name = "dnd-core"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+name = "dnd_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# `dnd-core` is `#![no_std]` + `alloc` so the exact same logic compiles for the
+# std host dev server and the no_std esp32 firmware. It has no std-only deps.
+
+[dev-dependencies]
+# Integration tests (tests/) compile as a std crate.
+serde = { version = "1", features = ["derive", "std"] }
+serde_json = { version = "1", features = ["std"] }

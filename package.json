@@ -1,0 +1,16 @@
+{
+  "name": "dnd",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "yarn@4.5.0",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "bash scripts/dev.sh",
+    "dev:web": "yarn workspace frontend dev",
+    "dev:api": "cargo run -p host",
+    "build": "yarn workspace frontend build",
+    "release": "bash scripts/release.sh"
+  }
+}
