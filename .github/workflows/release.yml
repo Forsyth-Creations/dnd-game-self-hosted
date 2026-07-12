@@ -1,0 +1,153 @@
+name: Release desktop bundles
+
+# Build standalone Windows + Linux bundles of the D&D host server and attach
+# them to a GitHub Release whenever a version tag is pushed:
+#
+#     git tag v1.2.3
+#     git push origin v1.2.3
+#
+# Each bundle mirrors what ./build_desktop.sh produces locally: the server
+# binary + the built web app (dist/) + a launcher (run.bat / run.sh). We build
+# on native runners (ubuntu / windows) instead of cross-compiling — simpler and
+# no Docker needed.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # needed to create the GitHub Release
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }} bundle
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-latest
+            bin: host
+            bundle_bin: dnd-table
+          - name: windows
+            os: windows-latest
+            bin: host.exe
+            bundle_bin: dnd-table.exe
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # --- frontend (embedded as dist/ in the bundle) ---------------------
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Enable corepack (yarn 4)
+        run: corepack enable
+      - name: Install frontend deps
+        run: yarn install --immutable
+      - name: Build frontend
+        run: yarn build
+      - name: Sanity-check frontend build
+        shell: bash
+        run: test -f frontend/dist/index.html
+
+      # --- host server binary ---------------------------------------------
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - name: Build host (release)
+        run: cargo build -p host --release
+
+      # --- assemble the bundle (mirrors build_desktop.sh) -----------------
+      - name: Assemble bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="build_out/dnd-${{ matrix.name }}"
+          rm -rf "$dest"; mkdir -p "$dest"
+          cp "target/release/${{ matrix.bin }}" "$dest/${{ matrix.bundle_bin }}"
+          cp -r frontend/dist "$dest/dist"
+
+      - name: Add Linux launcher
+        if: matrix.name == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="build_out/dnd-linux"
+          cat > "$dest/run.sh" <<'RUNSH'
+          #!/usr/bin/env bash
+          # Launch The Adventurer's Table on this Linux machine.
+          # Serves the web app on http://localhost:8080  (open it in your browser).
+          # Game state + uploaded maps persist in the "sdcard" folder next to this file.
+          set -euo pipefail
+          here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export DND_DIST="$here/dist"
+          export DND_SD="$here/sdcard"
+          export PORT="${PORT:-8080}"
+
+          echo "Starting The Adventurer's Table on http://localhost:$PORT"
+          echo "(players on your LAN can also reach it at http://YOUR-LAN-IP:$PORT)"
+          echo "Press Ctrl-C to stop."
+          exec "$here/dnd-table"
+          RUNSH
+          chmod +x "$dest/run.sh" "$dest/dnd-table"
+
+      - name: Add Windows launcher
+        if: matrix.name == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="build_out/dnd-windows"
+          cat > "$dest/run.bat" <<'RUNBAT'
+          @echo off
+          REM Launch The Adventurer's Table on this Windows machine.
+          REM Serves the web app on http://localhost:8080  (open it in your browser).
+          REM Game state + uploaded maps persist in the "sdcard" folder next to this file.
+
+          cd /d "%~dp0"
+          set "DND_DIST=%~dp0dist"
+          set "DND_SD=%~dp0sdcard"
+          if not defined PORT set "PORT=8080"
+
+          echo Starting The Adventurer's Table on http://localhost:%PORT%
+          echo (players on your LAN can also reach it at http://YOUR-LAN-IP:%PORT%)
+          echo Close this window to stop the server.
+          echo.
+          start "" "http://localhost:%PORT%"
+          "%~dp0dnd-table.exe"
+          pause
+          RUNBAT
+
+      # --- zip it up for the release --------------------------------------
+      - name: Package bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build_out
+          if [ "${{ matrix.name }}" = "windows" ]; then
+            7z a "dnd-windows-${GITHUB_REF_NAME}.zip" dnd-windows >/dev/null
+          else
+            zip -qr "dnd-linux-${GITHUB_REF_NAME}.zip" dnd-linux
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dnd-${{ matrix.name }}
+          path: build_out/*.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          generate_release_notes: true
