@@ -4,6 +4,12 @@ import {
   ApiError,
   getToken,
   setToken,
+  getBoardMap,
+  setBoardMap,
+  boardShowsParty,
+  setBoardParty,
+  BOARD_KEY,
+  BOARD_PARTY_KEY,
   type StateView,
   type MapView,
   type Pin,
@@ -18,18 +24,25 @@ import {
   type WifiStatus,
   type WifiNetwork,
   type StorageInfo,
+  type Prompt,
+  type Stats,
 } from './api'
+import { abilityMod, esc, signed } from './util'
+import { mountToolkit, toolkitHtml } from './dmtools'
+import {
+  ABILITIES,
+  ABILITY_SHORT,
+  DIFFICULTIES,
+  ROLLS,
+  rollTitle,
+  suggestRolls,
+  type RollOption,
+} from './rolls'
 
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 // --- tiny helpers ---------------------------------------------------------
 
-function esc(s: string): string {
-  return s.replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
-  )
-}
 function $(sel: string, root: ParentNode = document): HTMLElement | null {
   return root.querySelector(sel)
 }
@@ -177,10 +190,14 @@ async function refresh() {
   if (!currentPaint) return
   try {
     const s = await api.state()
+    if (!currentPaint) return // navigated away while the request was in flight
     lastState = s
     currentPaint(s)
+    if (s.me.is_dm && !isBoard()) boardChannel?.postMessage(s)
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
+      // The board waits on its title screen and picks up the next game.
+      if (isBoard()) return paintBoard(null)
       setToken(null)
       go('')
     }
@@ -921,6 +938,8 @@ interface ActiveLightbox {
   lines: SVGSVGElement
   hint: HTMLElement
   mode: TokenMode
+  /** Party member the DM is placing in `place` mode; null means the viewer. */
+  placeUser: number | null
 }
 let activeLightbox: ActiveLightbox | null = null
 
@@ -944,10 +963,29 @@ function wireLightbox() {
   })
 }
 
+/// Offer the DM a button for each party member not yet on the open map.
+function paintPartyTools() {
+  const row = $('#party-tools')
+  if (!row || !activeLightbox || !lastState) return
+  const { map, placeUser } = activeLightbox
+  const missing = lastState.players.filter(
+    (p) => !p.is_dm && !map.pins.some((pin) => pin.user_id === p.id),
+  )
+  row.hidden = !missing.length
+  row.innerHTML = missing
+    .map(
+      (p) =>
+        `<button class="btn btn--sm${p.id === placeUser ? ' is-on' : ''}" data-place="${p.id}">📍 Place ${esc(p.name)}</button>`,
+    )
+    .join('')
+}
+
 /// Set the lightbox tap mode and reflect it in the toolbar + hint line.
-function setLightboxMode(mode: TokenMode) {
+function setLightboxMode(mode: TokenMode, placeUser: number | null = null) {
   if (!activeLightbox) return
   activeLightbox.mode = mode
+  activeLightbox.placeUser = placeUser
+  paintPartyTools()
   document.querySelectorAll<HTMLElement>('.token-tools [data-mode]').forEach((b) => {
     b.classList.toggle('is-on', b.dataset.mode === mode)
   })
@@ -956,7 +994,10 @@ function setLightboxMode(mode: TokenMode) {
     : 'Drag your pin to move it. Tap it to propose a move or remove it.'
   const hints: Record<TokenMode, string> = {
     idle,
-    place: 'Tap the map to set your position.',
+    place:
+      placeUser === null
+        ? 'Tap the map to set your position.'
+        : `Tap the map to place ${nameOf(placeUser)}.`,
     propose: 'Tap the map to show where you might go.',
   }
   activeLightbox.hint.textContent = hints[mode]
@@ -973,6 +1014,7 @@ function syncActiveLightbox(s: StateView) {
   }
   activeLightbox.map = fresh
   renderTokenMarkers(activeLightbox.layer, activeLightbox.lines, fresh, true)
+  paintPartyTools()
 }
 
 // Open the enlarged map overlay with its interactive token layer. `preview`
@@ -1002,7 +1044,8 @@ function openLightbox(m: MapView, preview = false) {
     if (myPin) btns.push(`<button class="btn btn--sm" data-mode="propose">⚑ Propose spot</button>`)
   }
   const rowHtml = btns.length ? `<div class="token-tools-row">${btns.join('')}</div>` : ''
-  tools.innerHTML = `${rowHtml}<span class="token-hint muted"></span>`
+  const partyHtml = me?.is_dm ? `<div class="token-tools-row" id="party-tools" hidden></div>` : ''
+  tools.innerHTML = `${rowHtml}${partyHtml}<span class="token-hint muted"></span>`
 
   const stage = document.createElement('div')
   stage.className = 'token-stage'
@@ -1032,7 +1075,7 @@ function openLightbox(m: MapView, preview = false) {
   })
   box.appendChild(controls)
 
-  activeLightbox = { map: m, preview, layer, lines, hint: tools.querySelector('.token-hint') as HTMLElement, mode: 'idle' }
+  activeLightbox = { map: m, preview, layer, lines, hint: tools.querySelector('.token-hint') as HTMLElement, mode: 'idle', placeUser: null }
 
   // Toolbar wiring.
   tools.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) =>
@@ -1042,6 +1085,13 @@ function openLightbox(m: MapView, preview = false) {
       setLightboxMode(activeLightbox?.mode === mode ? 'idle' : mode)
     }),
   )
+  tools.querySelector('#party-tools')?.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')
+    if (!b) return
+    const id = Number(b.dataset.place)
+    if (activeLightbox?.placeUser === id) setLightboxMode('idle')
+    else setLightboxMode('place', id)
+  })
   // Tapping empty map space acts on the current mode (place / propose).
   layer.addEventListener('click', async (e) => {
     const t = e.target as HTMLElement
@@ -1050,7 +1100,7 @@ function openLightbox(m: MapView, preview = false) {
     const { x, y } = layerCoords(layer, (e as PointerEvent).clientX, (e as PointerEvent).clientY)
     const mode = activeLightbox.mode
     try {
-      if (mode === 'place') await api.movePin(m.id, me.id, x, y)
+      if (mode === 'place') await api.movePin(m.id, activeLightbox.placeUser ?? me.id, x, y)
       else await api.proposePin(m.id, me.id, x, y)
       setLightboxMode('idle')
       refresh()
@@ -2164,6 +2214,9 @@ function renderDM() {
           ${diceWidgetHtml()}
         </aside>
         <main class="main">
+          ${boardCardHtml()}
+          ${callCardHtml()}
+          ${toolkitHtml()}
           <section class="card">
             <h2><span class="rune">🗺</span> Maps</h2>
             <form id="map-form" class="dice">
@@ -2197,6 +2250,9 @@ function renderDM() {
   wireContacts(app)
   wireCoffers(app)
   wireScenePicker(app)
+  wireBoardControls()
+  wireCalls()
+  refreshToolkit = mountToolkit(app, () => lastState, getBoardMap)
   wireLightbox()
   mountWifiIndicator()
   on('#end-game', 'click', async () => {
@@ -2222,6 +2278,8 @@ function renderDM() {
   // Reissue a player's join code. Delegated on the container, which survives the
   // 2s paintDM innerHTML swaps.
   on('#players', 'click', async (e) => {
+    const edit = (e.target as HTMLElement).closest<HTMLElement>('[data-stats]')
+    if (edit) return openStatsEditor(Number(edit.dataset.stats))
     const btn = (e.target as HTMLElement).closest('.regen-code') as HTMLElement | null
     if (!btn) return
     const id = Number(btn.dataset.regen)
@@ -2381,8 +2439,9 @@ function paintDM(s: StateView) {
       const status = p.joined
         ? `<span class="badge badge--ok">joined</span>`
         : `<span class="badge">code: <strong>${esc(p.join_code ?? '')}</strong></span>`
-      return `<div class="row"><span class="row-name">${esc(p.name)}</span>
-        <span class="row-actions">${status}<button class="btn btn--ghost btn--sm regen-code"
+      const brief = p.stats ? `HP ${p.stats.hp}/${p.stats.hp_max} · AC ${p.stats.ac}` : 'No stats yet'
+      return `<div class="row"><span class="row-name">${esc(p.name)}<small class="muted row-stats">${brief}</small></span>
+        <span class="row-actions">${status}<button class="btn btn--sm" data-stats="${p.id}">Stats</button><button class="btn btn--ghost btn--sm regen-code"
           data-regen="${p.id}" data-name="${esc(p.name)}" title="Reissue this player's join code">↻</button></span></div>`
     })
     .join('')
@@ -2412,6 +2471,7 @@ function paintDM(s: StateView) {
             <div class="row"><strong>${esc(m.name)}</strong>
               <button class="btn btn--ghost btn--sm" data-del-map="${m.id}">Delete</button></div>
             <div class="row row--tools">
+              <button class="btn btn--sm" data-board="${m.id}" type="button">📽 Show on board</button>
               <button class="btn btn--sm" data-fog="${m.id}">✏ Reveal areas</button>
               <button class="btn btn--sm" data-fs="${m.id}">⛶ Positions &amp; tokens</button>${fogBadge}</div>
             <label class="tick tick--strong"><input type="checkbox" data-reveal="${m.id}" ${m.revealed_all ? 'checked' : ''}/>Reveal to everyone</label>
@@ -2439,6 +2499,12 @@ function paintDM(s: StateView) {
         if (map) openFogEditor(map)
       }),
     )
+    mapsEl.querySelectorAll<HTMLElement>('[data-board]').forEach((b) =>
+      b.addEventListener('click', () => {
+        setBoardMap(Number(b.dataset.board))
+        paintBoardControls()
+      }),
+    )
     mapsEl.querySelectorAll<HTMLElement>('[data-fs]').forEach((b) =>
       b.addEventListener('click', () => {
         const map = s.maps.find((x) => x.id === Number(b.dataset.fs))
@@ -2462,6 +2528,9 @@ function paintDM(s: StateView) {
 
   paintThumbTokens(s.maps)
   paintEnemyAdmin(s)
+  paintBoardControls()
+  paintCalls(s)
+  refreshToolkit()
   syncActiveLightbox(s)
   applyScene(s.scene)
   markActiveScene(s.scene)
@@ -2499,6 +2568,11 @@ function renderPlay() {
       </header>
       <div class="console">
         <aside class="rail">
+          <section class="card">
+            <h2><span class="rune">🛡</span> My Character</h2>
+            <div id="my-stats"></div>
+            <button class="btn btn--sm bag-new" id="edit-stats" type="button">Edit stats</button>
+          </section>
           ${diceWidgetHtml()}
           <section class="card">
             <h2><span class="rune">🎒</span> Bags of Holding</h2>
@@ -2539,6 +2613,7 @@ function renderPlay() {
     setToken(null)
     go('')
   })
+  on('#edit-stats', 'click', () => lastState && openStatsEditor(lastState.me.id))
   on('#new-bag', 'click', async () => {
     const name = prompt('Name your new bag of holding:', 'Bag of Holding')
     if (name === null) return
@@ -2557,6 +2632,8 @@ function renderPlay() {
 function paintPlay(s: StateView) {
   $('#game-name')!.textContent = s.game_name
   $('#me-name')!.textContent = s.me.name
+  const mine = s.players.find((p) => p.id === s.me.id)?.stats
+  $('#my-stats')!.innerHTML = `<p class="muted hero-class">${esc(classLine(mine))}</p>${statBlockHtml(mine)}`
 
   // Fogged map thumbnails. Guard against needless rebuilds (which reload images)
   // by only re-rendering when the maps actually change.
@@ -2607,6 +2684,766 @@ function paintPlay(s: StateView) {
   $('#log')!.innerHTML = logHtml(s)
 }
 
+// --- character stats ------------------------------------------------------
+
+function classLine(st: Stats | undefined): string {
+  if (!st) return ''
+  return [st.level ? `Level ${st.level}` : '', st.class].filter(Boolean).join(' ')
+}
+
+function statBlockHtml(st: Stats | undefined): string {
+  if (!st) return '<p class="muted hero-empty">No stats yet</p>'
+  const pct = st.hp_max ? Math.min(100, Math.round((st.hp / st.hp_max) * 100)) : 0
+  const tone = pct <= 25 ? 'bad' : pct <= 50 ? 'warn' : 'ok'
+  return `<div class="hero-vitals">
+      <div class="hp"><span class="hp-num">HP <b>${st.hp}</b> / ${st.hp_max}</span>
+        <div class="hp-bar hp-bar--${tone}"><span style="width:${pct}%"></span></div></div>
+      <div class="ac"><small>AC</small><b>${st.ac}</b></div>
+    </div>
+    <div class="abilities">${st.abilities
+      .map(
+        (v, i) =>
+          `<div title="${ABILITIES[i]}"><small>${ABILITY_SHORT[i]}</small><b>${signed(abilityMod(v))}</b><span>${v}</span></div>`,
+      )
+      .join('')}</div>`
+}
+
+function openStatsEditor(userId: number) {
+  const p = lastState?.players.find((x) => x.id === userId)
+  if (!p) return
+  const st = p.stats ?? { class: '', level: 1, hp: 10, hp_max: 10, ac: 10, abilities: [10, 10, 10, 10, 10, 10] }
+  const num = (name: string, label: string, value: number, min: number, max: number) =>
+    `<label>${label}<input name="${name}" type="number" min="${min}" max="${max}" value="${value}" required /></label>`
+  const overlay = document.createElement('div')
+  overlay.className = 'modal'
+  overlay.innerHTML = `
+    <form class="modal-panel">
+      <div class="modal-head"><strong>${esc(p.name)}</strong>
+        <button class="btn btn--ghost btn--sm" type="button" data-close aria-label="Close">✕</button></div>
+      <div class="stat-grid">${num('hp', 'HP now', st.hp, 0, 9999)}${num('hp_max', 'HP max', st.hp_max, 0, 9999)}${num('ac', 'AC', st.ac, 0, 99)}</div>
+      <div class="stat-grid">${ABILITIES.map((a, i) => num(`a${i}`, ABILITY_SHORT[i], st.abilities[i], 1, 30).replace('<label', `<label title="${a}"`)).join('')}</div>
+      <p class="muted tool-note">Enter the full scores (like 14). Modifiers are worked out for you.</p>
+      <div class="stat-grid stat-grid--class">${num('level', 'Level', st.level, 0, 20)}
+        <label>Class<input name="class" maxlength="60" value="${esc(st.class)}" placeholder="Elf Ranger" /></label></div>
+      <div class="modal-foot"><button class="btn btn--gold btn--sm" type="submit">Save</button></div>
+    </form>`
+  document.body.appendChild(overlay)
+  const form = overlay.querySelector('form')!
+  const close = () => overlay.remove()
+  overlay.querySelector('[data-close]')!.addEventListener('click', close)
+  overlay.addEventListener('pointerdown', (e) => {
+    if (e.target === overlay) close()
+  })
+  fld(form, 'hp').select()
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const n = (name: string) => Math.floor(Number(fld(form, name).value))
+    try {
+      await api.setStats(userId, {
+        class: fld(form, 'class').value,
+        level: n('level'),
+        hp: n('hp'),
+        hp_max: n('hp_max'),
+        ac: n('ac'),
+        abilities: ABILITIES.map((_, i) => n(`a${i}`)),
+      })
+      close()
+      refresh()
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'could not save', 'err')
+    }
+  })
+}
+
+// --- roll calls: the DM composes and queues pop-ups -----------------------
+
+let refreshToolkit: () => void = () => {}
+
+const CALL_TABS = [
+  ['save', 'Saving throw', 'Something is happening to them. Which part of them resists it?'],
+  ['skill', 'Skill check', 'They are trying something a skill covers.'],
+  ['ability', 'Ability check', 'They are trying something no skill covers.'],
+  ['message', 'Message', 'Any text, such as “Roll initiative!” or “Take a short rest”.'],
+] as const
+
+function callCardHtml(): string {
+  return `
+    <section class="card" id="calls">
+      <h2><span class="rune">📣</span> Call for a Roll</h2>
+      <label>What’s happening?<input id="call-q" autocomplete="off" placeholder="e.g. sneak past the guard, dodge a fireball" /></label>
+      <div class="pick-row" id="call-tabs">${CALL_TABS.map(
+        ([id, label]) => `<button class="pick" type="button" data-kind="${id}">${label}</button>`,
+      ).join('')}</div>
+      <p class="muted tool-note" id="call-help"></p>
+      <div class="roll-options" id="call-options"></div>
+      <form id="call-form" class="call-form">
+        <label>Shown to players<input name="title" maxlength="100" required placeholder="Pick a roll above, or type your own" /></label>
+        <label>Extra detail (optional)<input name="note" maxlength="200" placeholder="e.g. The floor is icy: roll with disadvantage" /></label>
+        <div class="call-line">
+          <label>DC (only you see it)<input name="dc" type="number" min="1" max="40" placeholder="–" /></label>
+          <div class="pick-row">${DIFFICULTIES.map(
+            (x) => `<button class="pick" type="button" data-dc="${x.dc}">${x.label} ${x.dc}</button>`,
+          ).join('')}</div>
+        </div>
+        <div><span class="field-label">Who rolls?</span><div class="pick-row" id="call-who"></div></div>
+        <div class="board-actions">
+          <button class="btn btn--gold" type="submit" data-live>Show now</button>
+          <button class="btn" type="submit">Add to queue</button>
+        </div>
+      </form>
+      <div id="call-queue"></div>
+    </section>`
+}
+
+function wireCalls() {
+  const form = $('#call-form') as HTMLFormElement
+  const query = $('#call-q') as HTMLInputElement
+  const optionsEl = $('#call-options')!
+  let kind: (typeof CALL_TABS)[number][0] = 'save'
+  let options: RollOption[] = []
+  let chosen: RollOption | null = null
+
+  const draw = () => {
+    const text = query.value.trim()
+    options = text ? suggestRolls(text) : ROLLS.filter((r) => r.kind === kind)
+    document.querySelectorAll<HTMLElement>('#call-tabs [data-kind]').forEach((b) =>
+      b.classList.toggle('is-on', !text && b.dataset.kind === kind),
+    )
+    $('#call-help')!.textContent = !text
+      ? CALL_TABS.find(([id]) => id === kind)![2]
+      : options.length
+        ? 'Best matches first:'
+        : 'No match. Try another word, or pick a type above.'
+    optionsEl.innerHTML = options
+      .map(
+        (r, i) => `<button class="roll-option${r === chosen ? ' is-on' : ''}" type="button" data-i="${i}">
+          <strong>${r.name}</strong>${r.kind === 'skill' ? ` <small>${ABILITIES[r.ability]}</small>` : ''}<span>${r.when}</span></button>`,
+      )
+      .join('')
+  }
+  query.addEventListener('input', draw)
+  on('#call-tabs', 'click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-kind]')
+    if (!b) return
+    kind = b.dataset.kind as typeof kind
+    query.value = ''
+    if (kind === 'message') {
+      chosen = null
+      fld(form, 'title').value = ''
+      fld(form, 'title').focus()
+    }
+    draw()
+  })
+  optionsEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-i]')
+    if (!b) return
+    chosen = options[Number(b.dataset.i)]
+    fld(form, 'title').value = rollTitle(chosen)
+    draw()
+  })
+  form.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('.pick')
+    if (!b) return
+    if (b.dataset.dc) fld(form, 'dc').value = b.dataset.dc
+    else if (b.dataset.who === 'all') {
+      form.querySelectorAll('[data-who]').forEach((x) => x.classList.toggle('is-on', x === b))
+    } else {
+      b.classList.toggle('is-on')
+      const any = form.querySelector('[data-who].is-on:not([data-who="all"])')
+      form.querySelector('[data-who="all"]')!.classList.toggle('is-on', !any)
+    }
+  })
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const live = !!(e as SubmitEvent).submitter?.hasAttribute('data-live')
+    const dc = Number(fld(form, 'dc').value)
+    const targets = Array.from(
+      form.querySelectorAll<HTMLElement>('[data-who].is-on:not([data-who="all"])'),
+    ).map((x) => Number(x.dataset.who))
+    try {
+      await api.addPrompt({
+        title: fld(form, 'title').value,
+        note: fld(form, 'note').value,
+        ability: chosen?.ability,
+        dc: dc || undefined,
+        targets,
+        live,
+      })
+      form.reset()
+      form.querySelectorAll<HTMLElement>('[data-who]').forEach((x) =>
+        x.classList.toggle('is-on', x.dataset.who === 'all'),
+      )
+      query.value = ''
+      chosen = null
+      draw()
+      refresh()
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'could not add that', 'err')
+    }
+  })
+  on('#call-queue', 'click', async (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')
+    if (!b) return
+    const id = Number(b.dataset.id)
+    const next = lastState?.prompts.find((p) => !p.live)
+    try {
+      if (b.dataset.act === 'show') await api.showPrompt(id)
+      else await api.deletePrompt(id)
+      if (b.dataset.act === 'next' && next) await api.showPrompt(next.id)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'could not update', 'err')
+    }
+    refresh()
+  })
+  draw()
+}
+
+function paintCalls(s: StateView) {
+  const players = s.players.filter((p) => !p.is_dm)
+  // Rebuild the "who" buttons only when the roster changes, to keep the selection.
+  const who = $('#call-who')!
+  const sig = JSON.stringify(players.map((p) => [p.id, p.name]))
+  if (who.dataset.sig !== sig) {
+    who.dataset.sig = sig
+    who.innerHTML =
+      `<button class="pick is-on" type="button" data-who="all">Everyone</button>` +
+      players.map((p) => `<button class="pick" type="button" data-who="${p.id}">${esc(p.name)}</button>`).join('')
+  }
+  const queued = s.prompts.filter((p) => !p.live)
+  const row = (p: Prompt) => {
+    const names = p.targets.length ? p.targets.map(nameOf).join(', ') : 'Everyone'
+    const act = (a: string, label: string, gold = false) =>
+      `<button class="btn btn--sm${gold ? ' btn--gold' : ''}" type="button" data-act="${a}" data-id="${p.id}">${label}</button>`
+    return `<div class="call-row${p.live ? ' is-live' : ''}">
+        <span><strong>${esc(p.title)}</strong><small class="muted">${p.live ? 'On screen · ' : ''}${esc(names)}${p.dc ? ` · DC ${p.dc}` : ''}</small></span>
+        <span class="row-actions">${
+          p.live
+            ? (queued.length ? act('next', 'Done, show next', true) : '') + act('done', 'Done')
+            : act('show', 'Show') + act('remove', '✕')
+        }</span></div>`
+  }
+  const live = s.prompts.find((p) => p.live)
+  $('#call-queue')!.innerHTML = s.prompts.length
+    ? `<h3 class="queue-head">Queue</h3>${live ? row(live) : ''}${queued.map(row).join('')}`
+    : ''
+}
+
+// --- projector board: DM side ---------------------------------------------
+// The board is this same app opened at `#board` in a second window, which the DM
+// puts on the projector. Both windows share the DM's session.
+
+let boardWin: Window | null = null
+const BOARD_FULLSCREEN_MSG = 'dnd-board-fullscreen'
+
+function boardCardHtml(): string {
+  return `
+    <section class="card">
+      <h2><span class="rune">📽</span> Game Board</h2>
+      <p class="muted board-status" id="board-status"></p>
+      <div class="board-actions">
+        <button class="btn btn--gold" id="board-open" type="button">Open board window</button>
+        <button class="btn" id="spectate-open" type="button">Open spectate window</button>
+        <button class="btn" id="board-fs" type="button">⛶ Full screen it</button>
+        <button class="btn" id="board-party" type="button">Show party on board</button>
+        <button class="btn" id="board-hide" type="button">Title screen</button>
+      </div>
+      <div class="table-tools">
+        <span class="field-label">Spectate window</span>
+        <label>Map size<input id="map-size" type="range" min="25" max="100" /></label>
+        <label>Card size<input id="card-size" type="range" min="60" max="220" /></label>
+        <button class="btn btn--sm" id="seats-reset" type="button">Reset layout</button>
+      </div>
+    </section>`
+}
+
+/// Open (or re-focus) the board window, then try to put it on the other screen.
+/// Opening comes first: waiting on the screen permission could outlive the
+/// click and get the popup blocked.
+async function openBoardWindow(route: 'board' | 'spectate') {
+  const win = window.open(`${location.pathname}#${route}`, `dnd-${route}`, 'popup,width=1280,height=720')
+  if (!win) {
+    toast('The browser blocked the board window. Allow pop-ups for this site.', 'err')
+    return
+  }
+  boardWin = win
+  win.focus()
+  type Scr = { availLeft: number; availTop: number; availWidth: number; availHeight: number }
+  const w = window as Window & {
+    getScreenDetails?: () => Promise<{ screens: Scr[]; currentScreen: Scr }>
+  }
+  if (!w.getScreenDetails || !(screen as Screen & { isExtended?: boolean }).isExtended) return
+  try {
+    const d = await w.getScreenDetails()
+    const other = d.screens.find((x) => x !== d.currentScreen)
+    if (!other) return
+    win.moveTo(other.availLeft, other.availTop)
+    win.resizeTo(other.availWidth, other.availHeight)
+  } catch {
+    // Permission declined: the DM drags the window across by hand.
+  }
+}
+
+/// Full-screen the board from the DM's window. Browsers only allow it on a click
+/// in the target window, unless the click is delegated (Chromium). Elsewhere the
+/// board's own button does the job.
+function fullscreenBoard() {
+  if (!boardWin || boardWin.closed) {
+    toast('Open the board or spectate window first.', 'err')
+    return
+  }
+  boardWin.postMessage(BOARD_FULLSCREEN_MSG, {
+    targetOrigin: location.origin,
+    delegate: 'fullscreen',
+  } as WindowPostMessageOptions)
+  boardWin.focus()
+}
+
+function wireBoardControls() {
+  const size = (sel: string, key: 'mapSize' | 'cardSize') =>
+    on(sel, 'input', (e) => updateLayout((l) => (l[key] = Number((e.target as HTMLInputElement).value))))
+  size('#map-size', 'mapSize')
+  size('#card-size', 'cardSize')
+  on('#seats-reset', 'click', () => {
+    localStorage.removeItem(layoutKey())
+    paintBoardControls()
+  })
+  on('#board-open', 'click', () => void openBoardWindow('board'))
+  on('#spectate-open', 'click', () => void openBoardWindow('spectate'))
+  on('#board-party', 'click', () => {
+    setBoardParty(!boardShowsParty())
+    paintBoardControls()
+  })
+  on('#board-fs', 'click', fullscreenBoard)
+  on('#board-hide', 'click', () => {
+    setBoardMap(null)
+    paintBoardControls()
+  })
+}
+
+/// Reflect which map is on the board in the board card and on each map card.
+function paintBoardControls() {
+  const status = $('#board-status')
+  if (!status || !lastState) return
+  const layout = readLayout()
+  ;($('#map-size') as HTMLInputElement).value = String(layout.mapSize)
+  ;($('#card-size') as HTMLInputElement).value = String(layout.cardSize)
+  const party = boardShowsParty()
+  const m = lastState.maps.find((x) => x.id === getBoardMap())
+  status.textContent = party
+    ? `The board is showing the party. The spectate window ${m ? `still shows “${m.name}”` : 'has no map yet'}.`
+    : m
+    ? `Showing “${m.name}” on the board and spectate windows. Fog and hidden enemies stay hidden.`
+    : 'Showing the title screen. Choose “Show on board” on a map below.'
+  ;($('#board-hide') as HTMLButtonElement).disabled = !m && !party
+  $('#board-party')!.classList.toggle('btn--gold', party)
+  $('#board-party')!.textContent = party ? 'Back to the map' : 'Show party on board'
+  document.querySelectorAll<HTMLElement>('#maps [data-board]').forEach((b) => {
+    const live = Number(b.dataset.board) === m?.id
+    b.classList.toggle('btn--gold', live)
+    b.textContent = live ? '📽 On the board' : '📽 Show on board'
+  })
+}
+
+// --- projector board: the board itself ------------------------------------
+
+const isBoard = () => document.body.classList.contains('is-board')
+
+// The DM's window hands each fresh state to the board, so a move shows up at
+// once. The board still polls for itself in case the DM's window is closed.
+const boardChannel = 'BroadcastChannel' in window ? new BroadcastChannel('dnd-board') : null
+
+/// What the table may see. The board runs on the DM's session, so the server
+/// doesn't filter for it: drop hidden enemies, and drop the DM role so fog is
+/// treated as it is for players.
+function tableView(s: StateView): StateView {
+  return {
+    ...s,
+    me: { ...s.me, id: 0, is_dm: false },
+    maps: s.maps.map((m) => ({ ...m, enemies: m.enemies.filter((e) => !e.hidden) })),
+    prompts: s.prompts.filter((p) => p.live).map((p) => ({ ...p, dc: undefined })),
+  }
+}
+
+interface ShownMap {
+  id: number
+  img: HTMLImageElement
+  ready: boolean
+  fogSig: string | null
+}
+let shownMap: ShownMap | null = null
+/// `#spectate` is the table display: the map with the party seated around it.
+/// `#board` shows only what the DM picks.
+let spectating = false
+
+/// Every player's character, sized for a shared screen.
+function partyHtml(s: StateView): string {
+  const players = s.players.filter((p) => !p.is_dm)
+  if (!players.length) return '<p class="muted">The party hasn’t gathered yet.</p>'
+  return players
+    .map(
+      (p) => `<article class="hero-card" style="--pin:${pinColor(p.id)}">
+        <header><span class="hero-disc">${esc(tokenInitial(p.name))}</span>
+          <div><h2>${esc(p.name)}</h2><p>${esc(classLine(p.stats)) || '&nbsp;'}</p></div></header>
+        ${statBlockHtml(p.stats)}
+      </article>`,
+    )
+    .join('')
+}
+
+/// The live roll call, over whatever the screen is showing.
+function paintCall(s: StateView | null) {
+  const el = $('#board-call')!
+  // On the table display each player gets the call at their own seat instead.
+  const seated = spectating && !!s?.players.some((x) => !x.is_dm)
+  const p = seated ? undefined : s?.prompts.find((x) => x.live)
+  el.hidden = !p
+  if (!s || !p) {
+    el.innerHTML = ''
+    el.dataset.sig = ''
+    return
+  }
+  const who = s.players.filter((x) => !x.is_dm && (!p.targets.length || p.targets.includes(x.id)))
+  const { ability } = p
+  // Rebuild only on change, so the entrance animation plays once.
+  const sig = JSON.stringify([p, who.map((x) => [x.name, x.stats?.abilities])])
+  if (el.dataset.sig === sig) return
+  el.dataset.sig = sig
+  el.innerHTML = `<div class="call-pop" role="alert">
+      ${d20Sigil('crest')}
+      <p class="call-who">${p.targets.length ? esc(who.map((x) => x.name).join(', ')) : 'Everyone'}</p>
+      <h1>${esc(p.title)}</h1>
+      ${p.note ? `<p class="call-note">${esc(p.note)}</p>` : ''}
+      ${
+        ability === undefined
+          ? ''
+          : `<div class="call-mods">${who
+              .map(
+                (x) =>
+                  `<span style="--pin:${pinColor(x.id)}">${esc(x.name)} <b>${
+                    x.stats ? signed(abilityMod(x.stats.abilities[ability])) : 'd20'
+                  }</b></span>`,
+              )
+              .join('')}</div>
+             <p class="call-hint">Roll a d20 + your ${ABILITIES[ability]} modifier, plus proficiency if you have it</p>`
+      }
+    </div>`
+}
+
+// --- table display: movable, rotatable player cards -----------------------
+// For a projector pointing down at the table. Each card is dragged to where its
+// player sits and turned to face them. The layout is kept in this browser.
+
+interface Seat {
+  /** Centre of the card, as a fraction of the window. */
+  x: number
+  y: number
+  /** Degrees clockwise; 0 reads correctly from the bottom edge. */
+  rot: number
+}
+interface TableLayout {
+  seats: Record<number, Seat>
+  mapSize: number
+  cardSize: number
+}
+const freshLayout = (): TableLayout => ({ seats: {}, mapSize: 60, cardSize: 100 })
+let seatDragging = false
+
+// The DM's window sets the sizes and the table window sets the seats, so always
+// read the stored layout rather than keeping a copy that could overwrite the other's.
+const TABLE_KEY = 'dnd_table:'
+const layoutKey = () => TABLE_KEY + (lastState?.game_name ?? '')
+function readLayout(): TableLayout {
+  try {
+    return { ...freshLayout(), ...(JSON.parse(localStorage.getItem(layoutKey()) ?? '{}') as Partial<TableLayout>) }
+  } catch {
+    return freshLayout()
+  }
+}
+function updateLayout(change: (l: TableLayout) => void) {
+  const l = readLayout()
+  change(l)
+  localStorage.setItem(layoutKey(), JSON.stringify(l))
+}
+
+type Edge = 'bottom' | 'top' | 'left' | 'right'
+/// Turn that makes a card readable to someone sitting at each edge.
+const FACING: Record<Edge, number> = { bottom: 0, left: 90, top: 180, right: 270 }
+
+function nearestEdge(x: number, y: number): Edge {
+  const gaps: [Edge, number][] = [
+    ['bottom', innerHeight - y],
+    ['top', y],
+    ['left', x],
+    ['right', innerWidth - x],
+  ]
+  return gaps.reduce((a, b) => (b[1] < a[1] ? b : a))[0]
+}
+
+/// Starting seats: spread the party over the two long sides, then the ends.
+function defaultSeat(index: number, total: number): Seat {
+  const sides: Edge[] = ['bottom', 'top', 'bottom', 'top', 'left', 'right']
+  const sideOf = (i: number) => sides[i % sides.length]
+  const side = sideOf(index)
+  const peers = Array.from({ length: total }, (_, i) => i).filter((i) => sideOf(i) === side)
+  const along = (peers.indexOf(index) + 1) / (peers.length + 1)
+  const rot = FACING[side]
+  if (side === 'bottom') return { x: along, y: 1, rot }
+  if (side === 'top') return { x: along, y: 0, rot }
+  return { x: side === 'left' ? 0 : 1, y: along, rot }
+}
+
+/// Put a card at its seat, kept fully on screen whichever way it's turned.
+function placeSeat(el: HTMLElement, seat: Seat) {
+  const a = (seat.rot * Math.PI) / 180
+  const w = el.offsetWidth
+  const h = el.offsetHeight
+  const halfW = (Math.abs(Math.cos(a)) * w + Math.abs(Math.sin(a)) * h) / 2 + 8
+  const halfH = (Math.abs(Math.sin(a)) * w + Math.abs(Math.cos(a)) * h) / 2 + 8
+  const hold = (v: number, half: number, size: number) => Math.max(half, Math.min(size - half, v))
+  el.style.left = `${hold(seat.x * innerWidth, halfW, innerWidth)}px`
+  el.style.top = `${hold(seat.y * innerHeight, halfH, innerHeight)}px`
+  el.style.transform = `translate(-50%, -50%) rotate(${seat.rot}deg)`
+}
+
+function seatHtml(p: PlayerView, call: Prompt | undefined): string {
+  const mod =
+    call?.ability === undefined
+      ? ''
+      : `<p>d20 ${p.stats ? `<b>${signed(abilityMod(p.stats.abilities[call.ability]))}</b>` : `+ ${ABILITIES[call.ability]}`} <small>+ proficiency if you have it</small></p>`
+  return `<button class="seat-turn" type="button" title="Drag to rotate, click for a quarter turn" aria-label="Rotate ${esc(p.name)}">⟳</button>
+    ${call ? `<div class="seat-call" role="alert"><h3>${esc(call.title)}</h3>${call.note ? `<p>${esc(call.note)}</p>` : ''}${mod}</div>` : ''}
+    <header><span class="hero-disc">${esc(tokenInitial(p.name))}</span>
+      <div><h2>${esc(p.name)}</h2><p>${esc(classLine(p.stats))}</p></div></header>
+    ${statBlockHtml(p.stats)}`
+}
+
+function paintSeats(s: StateView | null) {
+  const host = $('#seats')!
+  host.hidden = !spectating || !s
+  if (host.hidden || !s || seatDragging) return
+  const layout = readLayout()
+  $('#board')!.style.setProperty('--map-scale', String(layout.mapSize / 100))
+  host.style.setProperty('--card-scale', String(layout.cardSize / 100))
+
+  const players = s.players.filter((p) => !p.is_dm)
+  const live = s.prompts.find((p) => p.live)
+  host.querySelectorAll<HTMLElement>('.seat').forEach((el) => {
+    if (!players.some((p) => String(p.id) === el.dataset.seat)) el.remove()
+  })
+  players.forEach((p, i) => {
+    let el = host.querySelector<HTMLElement>(`.seat[data-seat="${p.id}"]`)
+    if (!el) {
+      el = document.createElement('article')
+      el.className = 'hero-card seat'
+      el.dataset.seat = String(p.id)
+      el.style.setProperty('--pin', pinColor(p.id))
+      host.appendChild(el)
+      wireSeat(el, p.id)
+    }
+    const call = live && (!live.targets.length || live.targets.includes(p.id)) ? live : undefined
+    el.classList.toggle('is-called', !!call)
+    const html = seatHtml(p, call)
+    if (el.dataset.html !== html) {
+      el.dataset.html = html
+      el.innerHTML = html
+    }
+    placeSeat(el, layout.seats[p.id] ?? defaultSeat(i, players.length))
+  })
+}
+
+/// Drag a card to move it, or its ⟳ handle to turn it. Moving a card to another
+/// edge turns it to face the person sitting there.
+function wireSeat(el: HTMLElement, id: number) {
+  el.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return
+    down.preventDefault()
+    const turning = !!(down.target as HTMLElement).closest('.seat-turn')
+    const cx = parseFloat(el.style.left)
+    const cy = parseFloat(el.style.top)
+    const seat: Seat = {
+      x: cx / innerWidth,
+      y: cy / innerHeight,
+      rot: Number(/rotate\((-?[\d.]+)deg/.exec(el.style.transform)?.[1] ?? 0),
+    }
+    let edge = nearestEdge(cx, cy)
+    let moved = false
+    seatDragging = true
+    el.setPointerCapture(down.pointerId)
+    el.classList.add('is-held')
+
+    const move = (e: PointerEvent) => {
+      if (!moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 5) return
+      moved = true
+      if (turning) {
+        // The handle sits at the top of the card, so point the top at the mouse.
+        const angle = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI + 90
+        seat.rot = (Math.round(angle / 15) * 15 + 360) % 360
+      } else {
+        const x = cx + e.clientX - down.clientX
+        const y = cy + e.clientY - down.clientY
+        seat.x = Math.max(0, Math.min(1, x / innerWidth))
+        seat.y = Math.max(0, Math.min(1, y / innerHeight))
+        const now = nearestEdge(x, y)
+        if (now !== edge) seat.rot = FACING[now]
+        edge = now
+      }
+      placeSeat(el, seat)
+    }
+    const up = () => {
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', up)
+      el.removeEventListener('pointercancel', up)
+      el.classList.remove('is-held')
+      seatDragging = false
+      if (turning && !moved) seat.rot = (seat.rot + 90) % 360
+      if (turning || moved) {
+        updateLayout((l) => (l.seats[id] = seat))
+      }
+      paintSeats(lastState)
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', up)
+  })
+}
+
+window.addEventListener('resize', () => {
+  if (isBoard() && spectating) paintSeats(lastState)
+})
+
+function renderBoard(spectate: boolean) {
+  stopPolling()
+  spectating = spectate
+  seatDragging = false
+  shownMap = null
+  app.innerHTML = `
+    <div class="board${spectate ? ' board--table' : ''}" id="board">
+      <div class="board-title" id="board-title">
+        ${d20Sigil('emblem')}
+        <h1 class="title" id="board-name">The Adventurer's Table</h1>
+      </div>
+      <div class="board-stage" id="board-stage" hidden>
+        <canvas id="board-canvas"></canvas>
+        <svg class="token-lines" id="board-lines" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+        <div class="token-layer" id="board-tokens"></div>
+      </div>
+      <div class="party-view" id="board-party-view" hidden></div>
+      <div class="board-call" id="board-call" hidden></div>
+      <div class="seats" id="seats" hidden></div>
+      ${spectate ? '' : '<button class="btn btn--gold board-fs" id="board-fs-self" type="button">⛶ Full screen (F)</button>'}
+    </div>`
+  on('#board-fs-self', 'click', () => toggleFullscreen(document.documentElement))
+  on('#board', 'dblclick', (e) => {
+    if (!(e.target as HTMLElement).closest('button, .seat')) toggleFullscreen(document.documentElement)
+  })
+  on('#board', 'pointermove', wakeBoardControls)
+  wakeBoardControls()
+  void keepScreenAwake()
+  startPolling(paintBoard)
+}
+
+/// Draw the board. `null` means no game is running (or the session ended).
+function paintBoard(s: StateView | null) {
+  const stage = $('#board-stage')
+  const title = $('#board-title')
+  if (!stage || !title) return
+  const view = s && tableView(s)
+  lastState = view // the token renderer reads names and the viewer's role here
+  applyScene(view?.scene ?? '')
+  $('#board-name')!.textContent = view?.game_name ?? "The Adventurer's Table"
+
+  paintCall(view)
+  paintSeats(view)
+  const party = $('#board-party-view')!
+  const showParty = !!view && !spectating && boardShowsParty()
+  party.hidden = !showParty
+  if (showParty) party.innerHTML = partyHtml(view)
+
+  const m = showParty ? undefined : view?.maps.find((x) => x.id === getBoardMap())
+  if (m && shownMap?.id !== m.id) {
+    const next: ShownMap = { id: m.id, img: new Image(), ready: false, fogSig: null }
+    shownMap = next
+    next.img.onload = () => {
+      if (shownMap !== next) return // the DM has moved on to another map
+      next.ready = true
+      paintBoard(lastState)
+    }
+    loadMapImage(next.img, m)
+  }
+  if (!m) shownMap = null
+
+  const ready = !!m && !!shownMap?.ready
+  stage.hidden = !ready
+  title.hidden = ready || showParty
+  if (!m || !shownMap || !ready) return
+
+  // Redraw the picture only when the map or its fog changed.
+  const fogSig = JSON.stringify(m.fog ?? null)
+  if (shownMap.fogSig !== fogSig) {
+    shownMap.fogSig = fogSig
+    const { img } = shownMap
+    const nw = img.naturalWidth || 1
+    const nh = img.naturalHeight || 1
+    // Keep enough pixels for soft fog edges without an enormous canvas.
+    const long = Math.max(nw, nh)
+    const scale = Math.min(4096, Math.max(1600, long)) / long
+    const canvas = $('#board-canvas') as HTMLCanvasElement
+    canvas.width = Math.max(1, Math.round(nw * scale))
+    canvas.height = Math.max(1, Math.round(nh * scale))
+    stage.style.setProperty('--ar', String(nw / nh))
+    drawFogged(canvas, img, m.fog, false)
+  }
+  renderTokenMarkers(
+    $('#board-tokens')!,
+    document.querySelector<SVGSVGElement>('#board-lines'),
+    m,
+    false,
+  )
+}
+
+/// Show the cursor and full-screen button, then hide them once the mouse rests.
+let boardIdleTimer: number | undefined
+function wakeBoardControls() {
+  const board = $('#board')
+  if (!board) return
+  board.classList.remove('is-idle')
+  clearTimeout(boardIdleTimer)
+  boardIdleTimer = window.setTimeout(() => board.classList.add('is-idle'), 4000)
+}
+
+/// Stop the projector from sleeping mid-session (where the browser allows it).
+async function keepScreenAwake() {
+  try {
+    await navigator.wakeLock?.request('screen')
+  } catch {
+    // Unsupported or refused; the computer's own power settings apply.
+  }
+}
+
+boardChannel?.addEventListener('message', (e) => {
+  if (isBoard()) paintBoard(e.data as StateView)
+})
+window.addEventListener('message', (e) => {
+  if (!isBoard() || e.origin !== location.origin || e.data !== BOARD_FULLSCREEN_MSG) return
+  // Refused when the click wasn't delegated: show the board's own button.
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(wakeBoardControls)
+})
+window.addEventListener('storage', (e) => {
+  const ours = [BOARD_KEY, BOARD_PARTY_KEY].includes(e.key ?? '') || e.key?.startsWith(TABLE_KEY)
+  if (e.key !== null && !ours) return
+  if (isBoard()) paintBoard(lastState)
+  else paintBoardControls()
+})
+document.addEventListener('visibilitychange', () => {
+  // The browser drops the wake lock whenever the window is hidden.
+  if (isBoard() && document.visibilityState === 'visible') void keepScreenAwake()
+})
+document.addEventListener('keydown', (e) => {
+  if (isBoard() && e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    toggleFullscreen(document.documentElement)
+  }
+})
+
 // --- router ---------------------------------------------------------------
 
 function go(route: string) {
@@ -2619,7 +3456,11 @@ async function handleRoute() {
   const hash = location.hash.replace(/^#/, '')
   // The floating gear links into Settings; hide it while already there.
   document.querySelector('#settings-gear')?.classList.toggle('is-hidden', hash === 'setup')
+  const screenName = { board: 'Game Board', spectate: 'Spectate' }[hash]
+  document.body.classList.toggle('is-board', !!screenName)
+  document.title = `${screenName ? `${screenName} — ` : ''}The Adventurer's Table`
   if (hash === 'setup') return renderSetup()
+  if (screenName) return renderBoard(hash === 'spectate')
 
   // Token-gated routes.
   if (getToken()) {

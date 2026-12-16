@@ -1,0 +1,21 @@
+description: Run the host backend and the Vite dev server; open http://localhost:5173
+owner: Henry Forsyth
+requires: [cargo, yarn]
+# Both optional: the backend's port (8080) and its "SD card" folder (./sdcard).
+env: [API_PORT, DND_SD]
+
+# The servers are ordinary steps, not `background:`, because they are the point
+# of the run: it lasts until Ctrl-C, which stops both.
+steps:
+  - name: install
+    description: Install JS dependencies
+    run: yarn install --immutable
+
+  - name: backend
+    description: API on :8080, or $API_PORT
+    run: PORT="${API_PORT:-8080}" exec cargo run -p host
+
+  - name: frontend
+    description: Vite dev server on :5173, proxying /api to the backend
+    needs: [install]
+    run: DND_API="http://localhost:${API_PORT:-8080}" exec yarn workspace frontend dev --host

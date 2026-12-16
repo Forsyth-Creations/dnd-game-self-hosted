@@ -2303,3 +2303,601 @@ a:focus-visible {
   background: linear-gradient(90deg, #8a4632, var(--blood));
   box-shadow: 0 0 16px rgba(168, 64, 47, 0.4);
 }
+
+/* ======================================================================== */
+/* Projector board (#board)                                                  */
+/* ======================================================================== */
+.board-status {
+  margin: 0.1rem 0 0.8rem;
+}
+.board-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.is-board {
+  overflow: hidden;
+}
+.is-board .settings-gear {
+  display: none;
+}
+.board {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+}
+.board.is-idle {
+  cursor: none;
+}
+.board [hidden] {
+  display: none;
+}
+.board-title {
+  text-align: center;
+  padding: 4vmin;
+}
+.board-title .emblem {
+  width: 26vmin;
+  height: 26vmin;
+}
+.board-title .title {
+  font-size: clamp(2rem, 9vmin, 8rem);
+}
+/* As large as the screen allows at the map's own proportions (--ar = w / h). */
+.board-stage {
+  position: relative;
+  width: calc(min(100vw, 100vh * var(--ar, 1)) * var(--map-scale, 1));
+  aspect-ratio: var(--ar, 1);
+}
+.board-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+/* Tokens sized and labelled to be read from across the room. */
+.board .token {
+  width: clamp(28px, 5vmin, 72px);
+  height: clamp(28px, 5vmin, 72px);
+}
+.board .token-face {
+  font-size: clamp(0.8rem, 2.6vmin, 2.2rem);
+}
+.board .token:not(.token--proposed)::after {
+  content: attr(title);
+  position: absolute;
+  top: calc(100% + 0.4vmin);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.1em 0.5em;
+  border-radius: 4px;
+  background: rgba(8, 6, 10, 0.78);
+  color: var(--ink);
+  font-size: clamp(0.75rem, 1.9vmin, 1.5rem);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.board-fs {
+  position: absolute;
+  bottom: 1.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  transition: opacity 0.3s ease;
+}
+.board.is-idle .board-fs {
+  opacity: 0;
+  pointer-events: none;
+}
+.table-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.2rem;
+  margin-top: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px dashed var(--line);
+}
+.table-tools input {
+  padding: 0;
+  accent-color: var(--gilt);
+}
+
+/* ======================================================================== */
+/* DM tools: pick buttons, roll calls, toolkit, stats                        */
+/* ======================================================================== */
+#toolkit [hidden] {
+  display: none;
+}
+.pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.6rem 0;
+}
+.pick {
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  color: var(--ink-dim);
+  background: var(--panel-edge);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.3rem 0.8rem;
+}
+.pick:hover {
+  border-color: var(--gilt-dim);
+}
+.pick.is-on,
+.roll-option.is-on {
+  border-color: var(--gilt);
+  color: var(--gilt-hi);
+  background: color-mix(in srgb, var(--gilt) 16%, transparent);
+}
+.roll-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 0.9rem;
+}
+.roll-option {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+  background: var(--panel-edge);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.7rem;
+}
+.roll-option:hover {
+  border-color: var(--gilt-dim);
+}
+.roll-option span {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.roll-option small {
+  color: var(--ink-dim);
+}
+.call-form {
+  display: grid;
+  gap: 0.8rem;
+}
+.call-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.2rem 0.8rem;
+}
+.call-line input {
+  width: 9rem;
+}
+.field-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+}
+.queue-head {
+  margin: 1.1rem 0 0.4rem;
+}
+.call-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  margin-bottom: 0.4rem;
+}
+.call-row.is-live {
+  border-color: var(--gilt);
+}
+.call-row small,
+.row-stats {
+  display: block;
+  font-weight: 400;
+}
+.tool-panel h3,
+.queue-head {
+  font-family: var(--serif);
+  font-size: 1rem;
+  color: var(--gilt-hi);
+}
+.tool-panel h3 {
+  margin: 0.8rem 0 0.3rem;
+}
+.tool-note {
+  font-size: 0.85rem;
+  margin: 0.3rem 0 0.7rem;
+}
+.tool-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-bottom: 0.7rem;
+}
+.tool-row input[type='number'] {
+  width: 7rem;
+}
+.tool-gap {
+  flex: 1;
+}
+.tool-cols,
+.tool-cond {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.4rem 1.4rem;
+}
+.tool-ref ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.9rem;
+}
+.tool-ref li {
+  margin-bottom: 0.3rem;
+}
+.tool-cond dt {
+  font-weight: 700;
+  color: var(--gilt-hi);
+}
+.tool-cond dd {
+  margin: 0 0 0.6rem;
+  font-size: 0.88rem;
+}
+.tool-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.tool-table th {
+  text-align: left;
+  color: var(--muted);
+}
+.tool-table th,
+.tool-table td {
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--line-soft);
+}
+.init-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+.init-row.is-turn {
+  border-color: var(--gilt);
+  background: color-mix(in srgb, var(--gilt) 12%, transparent);
+}
+.init-row input {
+  width: 4.5rem;
+  padding: 0.3rem 0.45rem;
+}
+.init-row label {
+  flex-direction: row;
+  align-items: center;
+}
+.init-name {
+  flex: 1;
+}
+.enc-out {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.8rem;
+}
+.enc-out small {
+  flex-basis: 100%;
+}
+.enc-label {
+  font-family: var(--serif);
+  font-size: 1.5rem;
+  color: var(--moss-soft);
+}
+.enc-2 {
+  color: var(--gilt-hi);
+}
+.enc-3,
+.enc-4 {
+  color: var(--blood-soft);
+}
+.sec-log {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.sec-log strong {
+  display: inline-block;
+  min-width: 2.5rem;
+  font-size: 1.25rem;
+  color: var(--gilt-hi);
+}
+.improv-out {
+  font-family: var(--serif);
+  font-size: 1.15rem;
+}
+[data-notes] {
+  width: 100%;
+}
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.7rem;
+}
+.stat-grid--class {
+  grid-template-columns: 1fr 2fr;
+}
+.stat-grid input {
+  width: 100%;
+}
+
+/* Character sheet summary: player rail and the spectate screen. Sized in em, so
+   the spectate view scales the whole block. */
+.hero-vitals {
+  display: flex;
+  align-items: center;
+  gap: 0.9em;
+}
+.hp {
+  flex: 1;
+}
+.hp-num b {
+  font-size: 1.5em;
+}
+.hp-bar {
+  height: 0.6em;
+  border-radius: 99px;
+  background: var(--panel-edge);
+  overflow: hidden;
+}
+.hp-bar span {
+  display: block;
+  height: 100%;
+  background: var(--moss);
+  transition: width 0.5s ease;
+}
+.hp-bar--warn span {
+  background: var(--gilt);
+}
+.hp-bar--bad span {
+  background: var(--blood);
+}
+.ac {
+  text-align: center;
+  line-height: 1.1;
+  padding: 0.35em 0.7em;
+  border: 1px solid var(--gilt-dim);
+  border-radius: 0.4em 0.4em 1.2em 1.2em;
+}
+.ac small,
+.ac b {
+  display: block;
+}
+.ac b {
+  font-size: 1.5em;
+}
+.abilities {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 0.3em;
+  margin-top: 0.8em;
+}
+.abilities div {
+  text-align: center;
+  line-height: 1.2;
+  padding: 0.35em 0;
+  background: var(--panel-edge);
+  border-radius: 0.4em;
+}
+.abilities small,
+.abilities b,
+.abilities span {
+  display: block;
+}
+.abilities small {
+  font-size: 0.68em;
+  color: var(--muted);
+}
+.abilities b {
+  font-size: 1.2em;
+}
+.abilities span {
+  font-size: 0.75em;
+  color: var(--ink-dim);
+}
+.hero-class {
+  margin: 0 0 0.4rem;
+}
+
+/* Spectate screen */
+.party-view {
+  width: 100%;
+  max-height: 100vh;
+  overflow: auto;
+  padding: 3vmin;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2vmin;
+  font-size: clamp(0.9rem, 2.1vmin, 2rem);
+}
+.hero-card {
+  flex: 0 1 25em;
+  padding: 1.1em;
+  border: 1px solid var(--line);
+  border-top: 0.25em solid var(--pin);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  box-shadow: var(--shadow-sm);
+}
+.hero-card header {
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  margin-bottom: 0.8em;
+}
+.hero-card h2 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 1.5em;
+  line-height: 1.15;
+  color: var(--gilt-hi);
+}
+.hero-card header p {
+  margin: 0;
+  color: var(--muted);
+}
+.hero-disc {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.4em;
+  height: 2.4em;
+  border-radius: 50%;
+  background: var(--pin);
+  color: #0b0709;
+  font-weight: 800;
+}
+
+/* The roll call, over the board or the party */
+.board-call {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  padding: 4vmin;
+  background: rgba(6, 4, 8, 0.72);
+}
+.call-pop {
+  text-align: center;
+  max-width: 90vw;
+  padding: 4vmin 6vmin;
+  border: 2px solid var(--gilt);
+  border-radius: 2vmin;
+  background: linear-gradient(180deg, var(--panel-2), var(--bg-2));
+  box-shadow: var(--shadow), var(--glow-gilt);
+  font-size: clamp(1rem, 2.8vmin, 2.6rem);
+  animation: rise 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.call-pop .crest {
+  width: 4em;
+  height: 4em;
+}
+.call-pop h1 {
+  margin: 0.1em 0 0.3em;
+  font-family: var(--serif);
+  font-size: 2.3em;
+  line-height: 1.1;
+  color: var(--gilt-hi);
+}
+.call-pop p {
+  margin: 0.3em 0;
+}
+.call-hint {
+  font-size: 0.75em;
+  color: var(--muted);
+}
+.call-mods {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5em;
+  margin: 0.9em 0;
+}
+.call-mods span {
+  padding: 0.2em 0.8em;
+  border: 2px solid var(--pin);
+  border-radius: 99px;
+}
+
+#players .row {
+  flex-wrap: wrap;
+}
+#players .row-name {
+  flex: 1 0 100%;
+}
+.call-form input,
+#call-q,
+.stat-grid input,
+.tool-panel input,
+.tool-panel select {
+  font-size: 1rem;
+}
+.hero-empty {
+  font-size: 1em;
+}
+
+/* Table display (#spectate): cards seated around the map */
+.seats {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  overflow: hidden;
+  pointer-events: none;
+  font-size: calc(max(0.6rem, 1.35vmin) * var(--card-scale, 1));
+}
+.seat {
+  position: absolute;
+  width: 25em;
+  padding: 0.9em;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.seat.is-held {
+  cursor: grabbing;
+  z-index: 2;
+  box-shadow: var(--glow-gilt);
+}
+.board.is-idle .seat {
+  cursor: none;
+}
+.seat-turn {
+  position: absolute;
+  top: 0.5em;
+  right: 0.5em;
+  width: 2em;
+  height: 2em;
+  font: inherit;
+  font-size: 1.2em;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--panel-edge);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  cursor: grab;
+  transition: opacity 0.3s ease;
+}
+.board.is-idle .seat-turn {
+  opacity: 0;
+}
+.seat.is-called {
+  border-color: var(--gilt);
+  box-shadow: 0 0 0 0.25em var(--gilt), var(--glow-gilt);
+}
+.seat-call {
+  margin: -0.9em -0.9em 0.9em;
+  padding: 0.9em 3.4em 0.9em 0.9em;
+  background: var(--gilt);
+  color: #1a1208;
+}
+.seat-call h3 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 1.7em;
+  line-height: 1.1;
+}
+.seat-call p {
+  margin: 0.3em 0 0;
+  font-size: 1.15em;
+}

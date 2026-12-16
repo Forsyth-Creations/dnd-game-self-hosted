@@ -1,0 +1,12 @@
+description: Type-check and bundle the web app into frontend/dist
+owner: Henry Forsyth
+
+steps:
+  - name: install
+    description: Install JS dependencies
+    run: yarn install --immutable
+
+  - name: bundle
+    description: tsc + vite build
+    needs: [install]
+    run: yarn build

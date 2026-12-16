@@ -1,0 +1,22 @@
+# The Adventurer's Table, as a ciabatta monorepo.
+#   ciabatta list     what there is to run
+#   ciabatta build    build every package
+#   ciabatta dev      run the app locally with hot reload
+# Run `ciabatta config reference` for the full schema.
+
+workspace:
+  name: dnd
+  description: "Runs the backend and frontend together for development"
+  owner: Henry Forsyth
+  tags: [app]
+  # `dev` runs all session; without this, `ciabatta build` would wait for it.
+  max_concurrent_runs: 2
+
+# How to install what the workflows require; inherited by every package.
+toolchain:
+  cargo:
+    hint: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    description: Rust toolchain
+  yarn:
+    hint: corepack enable
+    description: JS package manager

@@ -18,3 +18,8 @@ frontend/dist
 # Local SD-card image used by the host dev server
 /sdcard
 *.local
+
+# ciabatta run records and cache (the config beside them is committed)
+.ciabatta/history/
+.ciabatta/cache/
+.ciabatta/.cache/

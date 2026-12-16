@@ -1,0 +1,8 @@
+# Covers dnd-core and the host server. The ESP32 firmware needs the Xtensa
+# toolchain, so it stays out of `ciabatta build`; see scripts/release.sh.
+workspace:
+  name: backend
+  description: "Game logic (dnd-core) and the host server that runs it on a PC"
+  owner: Henry Forsyth
+  tags: [rust]
+  requires: [cargo]

@@ -1,0 +1,7 @@
+description: Build the host server into target/release/host
+owner: Henry Forsyth
+
+steps:
+  - name: compile
+    description: Release build of the host server
+    run: cargo build -p host --release

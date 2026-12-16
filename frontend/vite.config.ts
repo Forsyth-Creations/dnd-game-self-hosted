@@ -8,7 +8,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   server: {
     port: 5173,
-    // During `yarn dev` the app is served by Vite (with HMR) on :5173, but the
+    // During `ciabatta dev` the app is served by Vite (with HMR) on :5173, but the
     // API lives on the Rust host server. Proxy `/api/*` there so the frontend
     // uses the same relative paths it will on the device. Override the target
     // with DND_API if the backend runs elsewhere.

@@ -41,6 +41,8 @@ struct Counters {
     archive: u32,
     #[serde(default)]
     enemy: u32,
+    #[serde(default)]
+    prompt: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +64,49 @@ pub struct Game {
     /// means the default parchment theme.
     #[serde(default)]
     pub scene: String,
+    /// Roll calls the DM has lined up for the shared screen, oldest first.
+    #[serde(default)]
+    pub prompts: Vec<Prompt>,
+}
+
+/// A pop-up the DM puts on the shared screen, e.g. "Make a Stealth check". The
+/// rules text is composed by the client; the core only stores and filters it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Prompt {
+    pub id: u32,
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+    /// Index into [`Stats::abilities`] of the ability being rolled, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ability: Option<u8>,
+    /// Difficulty class. For the DM's eyes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dc: Option<u8>,
+    /// Who has to roll; empty means everyone.
+    #[serde(default)]
+    pub targets: Vec<u32>,
+    /// On screen now. At most one prompt is live; the rest are queued.
+    #[serde(default)]
+    pub live: bool,
+}
+
+/// A character's numbers, shown to the whole table.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Stats {
+    /// Free text, e.g. `"Elf Ranger"`.
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub level: u8,
+    #[serde(default)]
+    pub hp: u16,
+    #[serde(default)]
+    pub hp_max: u16,
+    #[serde(default)]
+    pub ac: u8,
+    /// Scores in the usual order: STR, DEX, CON, INT, WIS, CHA.
+    pub abilities: [u8; 6],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +125,9 @@ pub struct User {
     /// The player's coin purse.
     #[serde(default)]
     pub purse: Purse,
+    /// The character's numbers; `None` until someone fills them in.
+    #[serde(default)]
+    pub stats: Option<Stats>,
 }
 
 /// One named container holding items. A player may own several.
@@ -248,6 +296,8 @@ pub struct ArchivedPlayer {
     pub bags: Vec<Bag>,
     #[serde(default)]
     pub purse: Purse,
+    #[serde(default)]
+    pub stats: Option<Stats>,
 }
 
 impl Map {
@@ -350,6 +400,7 @@ impl AppState {
             joined: true,
             bags: Vec::new(),
             purse: Purse::default(),
+            stats: None,
         };
         self.game = Some(Game {
             name: game_name.to_string(),
@@ -359,6 +410,7 @@ impl AppState {
             quotes: Vec::new(),
             contacts: Vec::new(),
             scene: String::new(),
+            prompts: Vec::new(),
         });
         token
     }
@@ -394,6 +446,10 @@ impl AppState {
     pub fn next_enemy_id(&mut self) -> u32 {
         self.counters.enemy += 1;
         self.counters.enemy
+    }
+    pub fn next_prompt_id(&mut self) -> u32 {
+        self.counters.prompt += 1;
+        self.counters.prompt
     }
 
     pub fn push_log(&mut self, who: &str, kind: &str, detail: String, roll: Option<DiceRoll>) {
@@ -439,6 +495,8 @@ pub struct StateView {
     /// The DM's current scene/mood, themed table-wide on every screen.
     #[serde(default)]
     pub scene: String,
+    /// The DM sees the whole queue; players only the live one, without its DC.
+    pub prompts: Vec<Prompt>,
 }
 
 #[derive(Debug, Serialize)]
@@ -464,6 +522,8 @@ pub struct PlayerView {
     pub bags: Vec<Bag>,
     /// This player's coin purse, likewise shared with the party.
     pub purse: Purse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Stats>,
 }
 
 #[derive(Debug, Serialize)]
@@ -500,6 +560,7 @@ impl Game {
                     name: u.name.clone(),
                     bags: u.bags.clone(),
                     purse: u.purse.clone(),
+                    stats: u.stats.clone(),
                 })
                 .collect(),
             quotes: self.quotes.clone(),
@@ -527,6 +588,7 @@ impl Game {
                 },
                 bags: u.bags.clone(),
                 purse: u.purse.clone(),
+                stats: u.stats.clone(),
             })
             .collect();
 
@@ -575,6 +637,18 @@ impl Game {
             quotes: self.quotes.clone(),
             contacts: self.contacts.clone(),
             scene: self.scene.clone(),
+            prompts: self
+                .prompts
+                .iter()
+                .filter(|p| is_dm || p.live)
+                .cloned()
+                .map(|mut p| {
+                    if !is_dm {
+                        p.dc = None;
+                    }
+                    p
+                })
+                .collect(),
         })
     }
 }

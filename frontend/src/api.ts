@@ -7,8 +7,38 @@ export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
 }
 export function setToken(token: string | null): void {
+  // Map ids restart with each game, so a leftover selection could put the next
+  // campaign's first map on the projector. Forget it whenever the session changes.
+  if (token !== getToken()) setBoardMap(null)
   if (token) localStorage.setItem(TOKEN_KEY, token)
   else localStorage.removeItem(TOKEN_KEY)
+}
+
+// What the shared screens show. Kept in localStorage because the DM's window and
+// the projected ones share a browser: a write reaches them at once through the
+// `storage` event, and survives a reload of any window.
+export const BOARD_KEY = 'dnd_board_map'
+export const BOARD_PARTY_KEY = 'dnd_board_party'
+
+/** The map on the board and spectate windows; null shows the title screen. */
+export function getBoardMap(): number | null {
+  const id = Number(localStorage.getItem(BOARD_KEY))
+  return id > 0 ? id : null
+}
+/** Choose the map, which also takes the party view off the board. */
+export function setBoardMap(id: number | null): void {
+  localStorage.removeItem(BOARD_PARTY_KEY)
+  if (id === null) localStorage.removeItem(BOARD_KEY)
+  else localStorage.setItem(BOARD_KEY, String(id))
+}
+/** Whether the board shows the party over its map. Spectate is unaffected: it
+ *  has the party and the map side by side already. */
+export function boardShowsParty(): boolean {
+  return localStorage.getItem(BOARD_PARTY_KEY) !== null
+}
+export function setBoardParty(on: boolean): void {
+  if (on) localStorage.setItem(BOARD_PARTY_KEY, '1')
+  else localStorage.removeItem(BOARD_PARTY_KEY)
 }
 
 export class ApiError extends Error {
@@ -120,6 +150,29 @@ export interface PlayerView {
   join_code?: string
   bags: Bag[]
   purse: Purse
+  /** Absent until someone fills them in. */
+  stats?: Stats
+}
+export interface Stats {
+  class: string
+  level: number
+  hp: number
+  hp_max: number
+  ac: number
+  /** STR, DEX, CON, INT, WIS, CHA. */
+  abilities: number[]
+}
+/** A roll call for the shared screen. Only the DM receives queued ones and DCs. */
+export interface Prompt {
+  id: number
+  title: string
+  note: string
+  /** Index into the abilities, when one applies. */
+  ability?: number
+  dc?: number
+  /** Player ids; empty means everyone. */
+  targets: number[]
+  live: boolean
 }
 export interface FogMask {
   w: number
@@ -186,6 +239,7 @@ export interface StateView {
   quotes: Quote[]
   contacts: Contact[]
   scene: string
+  prompts: Prompt[]
 }
 export interface ArchiveMeta {
   id: number
@@ -235,6 +289,13 @@ export const api = {
   reopenArchive: (id: number) => req<TokenResp>('POST', `/api/archives/${id}/reopen`),
   state: () => req<StateView>('GET', '/api/state'),
   setScene: (scene: string) => req<{ scene: string }>('PUT', '/api/scene', { scene }),
+
+  setStats: (userId: number, stats: Stats) =>
+    req<Stats>('PUT', `/api/game/users/${userId}/stats`, stats),
+
+  addPrompt: (p: Omit<Prompt, 'id'>) => req<Prompt>('POST', '/api/prompts', p),
+  showPrompt: (id: number) => req<void>('PUT', `/api/prompts/${id}/show`),
+  deletePrompt: (id: number) => req<void>('DELETE', `/api/prompts/${id}`),
 
   roll: (expr: string) => req<DiceRoll>('POST', '/api/dice', { expr }),
 

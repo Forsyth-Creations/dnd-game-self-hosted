@@ -353,6 +353,25 @@ fn player_pins_move_propose_and_are_owner_scoped() {
     assert_eq!(h.call(Method::Delete, &format!("/api/maps/{map}/pins/{alice_id}"), Some(&alice), "").status, 204);
 }
 
+/// At a shared-screen table players may never join from a device of their own;
+/// the DM can still put them on the map.
+#[test]
+fn dm_can_place_a_player_who_has_not_joined() {
+    let mut h = H::new();
+    let dm = h.start();
+    let map = revealed_map(&mut h, &dm);
+    let added = json(&h.call(Method::Post, "/api/game/users", Some(&dm), r#"{"name":"Cora"}"#));
+    let id = added["user_id"].as_u64().unwrap();
+
+    let path = format!("/api/maps/{map}/pins");
+    let body = format!(r#"{{"user_id":{id},"x":200,"y":300}}"#);
+    assert_eq!(h.call(Method::Put, &path, Some(&dm), &body).status, 204);
+    assert_eq!(map_pins(&mut h, &dm, map)[0]["user_id"].as_u64(), Some(id));
+
+    // Someone who isn't at the table at all is still refused.
+    assert_eq!(h.call(Method::Put, &path, Some(&dm), r#"{"user_id":999,"x":1,"y":1}"#).status, 404);
+}
+
 #[test]
 fn enemies_are_dm_only_and_hidden_until_revealed() {
     let mut h = H::new();
@@ -794,4 +813,67 @@ fn storage_info_reports_capacity_and_usage() {
     assert_eq!(v["free_bytes"], 1000 - 520);
     assert_eq!(v["map_count"], 2);
     assert_eq!(v["archive_count"], 1);
+}
+
+#[test]
+fn stats_are_shared_owner_scoped_and_survive_the_archive() {
+    let mut h = H::new();
+    let dm = h.start();
+    let alice = h.add_and_join(&dm, "Alice");
+    let bob = h.add_and_join(&dm, "Bob");
+    let id = user_id(&mut h, &alice);
+    let path = format!("/api/game/users/{id}/stats");
+    let body = r#"{"class":"Elf Ranger","level":3,"hp":20,"hp_max":24,"ac":15,"abilities":[10,17,12,99,14,0]}"#;
+
+    assert_eq!(h.call(Method::Put, &path, Some(&bob), body).status, 403);
+    assert_eq!(h.call(Method::Put, &path, Some(&alice), body).status, 200);
+    assert_eq!(h.call(Method::Put, &path, Some(&dm), body).status, 200);
+
+    // Everyone sees them, with scores held to 1..=30.
+    let state = json(&h.call(Method::Get, "/api/state", Some(&bob), ""));
+    let p = state["players"].as_array().unwrap().iter().find(|p| p["name"] == "Alice").unwrap().clone();
+    assert_eq!(p["stats"]["hp"], 20);
+    assert_eq!(p["stats"]["abilities"], serde_json::json!([10, 17, 12, 30, 14, 1]));
+
+    assert_eq!(h.call(Method::Delete, "/api/game", Some(&dm), "").status, 204);
+    let dm = field(&h.call(Method::Post, "/api/archives/1/reopen", None, ""), "token");
+    let state = json(&h.call(Method::Get, "/api/state", Some(&dm), ""));
+    let p = state["players"].as_array().unwrap().iter().find(|p| p["name"] == "Alice").unwrap().clone();
+    assert_eq!(p["stats"]["class"], "Elf Ranger");
+}
+
+#[test]
+fn prompts_queue_for_the_dm_and_show_one_at_a_time() {
+    let mut h = H::new();
+    let dm = h.start();
+    let alice = h.add_and_join(&dm, "Alice");
+    let seen = |h: &mut H, t: &str| json(&h.call(Method::Get, "/api/state", Some(t), ""))["prompts"].clone();
+    let add = |h: &mut H, t: &str, b: &str| h.call(Method::Post, "/api/prompts", Some(t), b);
+
+    assert_eq!(add(&mut h, &alice, r#"{"title":"x"}"#).status, 403);
+    assert_eq!(add(&mut h, &dm, r#"{"title":"  "}"#).status, 400);
+    assert_eq!(add(&mut h, &dm, r#"{"title":"x","ability":6}"#).status, 400);
+    assert_eq!(add(&mut h, &dm, r#"{"title":"x","targets":[99]}"#).status, 400);
+
+    // Queued: the DM sees it, players don't.
+    let a = json(&add(&mut h, &dm, r#"{"title":"Stealth check","ability":1,"dc":15}"#))["id"].as_u64().unwrap();
+    assert_eq!(seen(&mut h, &dm)[0]["dc"], 15);
+    assert!(seen(&mut h, &alice).as_array().unwrap().is_empty());
+
+    // Shown: players see it, but never the DC.
+    let show = format!("/api/prompts/{a}/show");
+    assert_eq!(h.call(Method::Put, &show, Some(&alice), "").status, 403);
+    assert_eq!(h.call(Method::Put, &show, Some(&dm), "").status, 204);
+    let live = seen(&mut h, &alice);
+    assert_eq!(live[0]["title"], "Stealth check");
+    assert!(live[0].get("dc").is_none());
+
+    // Showing another replaces it rather than stacking.
+    assert_eq!(add(&mut h, &dm, r#"{"title":"Dex save","live":true}"#).status, 201);
+    let live = seen(&mut h, &alice);
+    assert_eq!(live.as_array().unwrap().len(), 1);
+    assert_eq!(live[0]["title"], "Dex save");
+
+    assert_eq!(h.call(Method::Delete, &format!("/api/prompts/{a}"), Some(&dm), "").status, 204);
+    assert_eq!(seen(&mut h, &dm).as_array().unwrap().len(), 1);
 }

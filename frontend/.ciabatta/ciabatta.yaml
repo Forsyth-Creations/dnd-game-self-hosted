@@ -1,0 +1,6 @@
+workspace:
+  name: frontend
+  description: "The web app: Vite + TypeScript SPA"
+  owner: Henry Forsyth
+  tags: [web]
+  requires: [yarn]

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dice;
 use crate::http::{Request, Response};
-use crate::model::{AppState, ArchiveMeta, BagItem, Contact, Enemy, FogMask, Pin, Point, Quote};
+use crate::model::{AppState, ArchiveMeta, BagItem, Contact, Enemy, FogMask, Pin, Point, Prompt, Quote, Stats};
 use crate::rng::Rng;
 use crate::storage::Storage;
 use crate::wifi::{WifiConfig, WifiScanResp, WifiStatusResp};
@@ -231,6 +231,22 @@ struct SetMoneyReq {
     cp: u32,
 }
 
+#[derive(Deserialize)]
+struct PromptReq {
+    title: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    ability: Option<u8>,
+    #[serde(default)]
+    dc: Option<u8>,
+    #[serde(default)]
+    targets: Vec<u32>,
+    /// Put it on screen right away instead of queueing it.
+    #[serde(default)]
+    live: bool,
+}
+
 #[derive(Serialize)]
 struct TokenResp {
     token: String,
@@ -334,12 +350,27 @@ pub fn handle<S: Storage>(
         (Get, "/api/maps") => return list_maps(req, state),
         (Post, "/api/quotes") => return add_quote(req, state, storage),
         (Post, "/api/contacts") => return add_contact(req, state, storage),
+        (Post, "/api/prompts") => return add_prompt(req, state, storage),
         (Put, "/api/scene") => return set_scene(req, state, storage),
         _ => {}
     }
 
-    // DM reissues a player's join code: /api/game/users/{id}/join-code
+    // /api/prompts/{id} and /api/prompts/{id}/show
+    if let Some(rest) = path.strip_prefix("/api/prompts/") {
+        if let (Put, Some(Ok(id))) = (m, rest.strip_suffix("/show").map(|s| s.parse::<u32>())) {
+            return show_prompt(req, state, storage, id);
+        }
+        if let (Delete, Ok(id)) = (m, rest.parse::<u32>()) {
+            return delete_prompt(req, state, storage, id);
+        }
+    }
+
+    // /api/game/users/{id}/stats, and the DM reissuing a player's join code:
+    // /api/game/users/{id}/join-code
     if let Some(rest) = path.strip_prefix("/api/game/users/") {
+        if let (Put, Some(Ok(id))) = (m, rest.strip_suffix("/stats").map(|s| s.parse::<u32>())) {
+            return set_stats(req, state, storage, id);
+        }
         if let Some(id_str) = rest.strip_suffix("/join-code") {
             if m == Post {
                 if let Ok(id) = id_str.parse::<u32>() {
@@ -728,6 +759,7 @@ fn reopen_archive<S: Storage>(
             joined: false,
             bags,
             purse: p.purse,
+            stats: p.stats,
         });
     }
     // Restore quotes + contacts with fresh ids.
@@ -906,6 +938,7 @@ fn add_user<S: Storage>(
         joined: false,
         bags: alloc::vec![starter_bag],
         purse: crate::model::Purse::default(),
+        stats: None,
     });
     save(state, storage);
     Response::json(
@@ -1164,6 +1197,122 @@ fn set_money<S: Storage>(req: &Request, state: &mut AppState, storage: &mut S) -
     Response::ok(&purse)
 }
 
+/// Set a character's numbers. The DM may edit anyone's, a player only their own.
+fn set_stats<S: Storage>(
+    req: &Request,
+    state: &mut AppState,
+    storage: &mut S,
+    user_id: u32,
+) -> Response {
+    let ctx = match authenticate(state, req.token) {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    if !ctx.is_dm && ctx.id != user_id {
+        return Response::forbidden("you can only edit your own stats");
+    }
+    let mut stats: Stats = match req.body_json() {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    stats.class = stats.class.trim().chars().take(60).collect();
+    for score in &mut stats.abilities {
+        *score = (*score).clamp(1, 30);
+    }
+    let game = state.game.as_mut().unwrap();
+    let Some(user) = game.users.iter_mut().find(|u| u.id == user_id && !u.is_dm) else {
+        return Response::not_found();
+    };
+    user.stats = Some(stats.clone());
+    save(state, storage);
+    Response::ok(&stats)
+}
+
+/// Keep the queue short — RAM is scarce on the device.
+const MAX_PROMPTS: usize = 20;
+
+/// The DM lines up a roll call for the shared screen, or shows it immediately.
+fn add_prompt<S: Storage>(req: &Request, state: &mut AppState, storage: &mut S) -> Response {
+    if let Err(e) = require_dm(state, req.token) {
+        return e;
+    }
+    let body: PromptReq = match req.body_json() {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let title: String = body.title.trim().chars().take(100).collect();
+    if title.is_empty() {
+        return Response::bad_request("say what the players should do");
+    }
+    let players = &state.game().unwrap().users;
+    if body.ability.is_some_and(|a| a > 5)
+        || body
+            .targets
+            .iter()
+            .any(|t| !players.iter().any(|u| u.id == *t && !u.is_dm))
+    {
+        return Response::bad_request("unknown ability or player");
+    }
+    if state.game().unwrap().prompts.len() >= MAX_PROMPTS {
+        return Response::conflict("the queue is full; clear some first");
+    }
+    let prompt = Prompt {
+        id: state.next_prompt_id(),
+        title,
+        note: body.note.trim().chars().take(200).collect(),
+        ability: body.ability,
+        dc: body.dc,
+        targets: body.targets,
+        live: body.live,
+    };
+    let prompts = &mut state.game.as_mut().unwrap().prompts;
+    if prompt.live {
+        prompts.iter_mut().for_each(|p| p.live = false);
+    }
+    prompts.push(prompt.clone());
+    save(state, storage);
+    Response::json(201, &prompt)
+}
+
+/// Put a queued prompt on screen. One already there goes back to the queue.
+fn show_prompt<S: Storage>(
+    req: &Request,
+    state: &mut AppState,
+    storage: &mut S,
+    id: u32,
+) -> Response {
+    if let Err(e) = require_dm(state, req.token) {
+        return e;
+    }
+    let prompts = &mut state.game.as_mut().unwrap().prompts;
+    if !prompts.iter().any(|p| p.id == id) {
+        return Response::not_found();
+    }
+    prompts.iter_mut().for_each(|p| p.live = p.id == id);
+    save(state, storage);
+    Response::no_content()
+}
+
+/// Finish with a prompt: takes it off the screen and out of the queue.
+fn delete_prompt<S: Storage>(
+    req: &Request,
+    state: &mut AppState,
+    storage: &mut S,
+    id: u32,
+) -> Response {
+    if let Err(e) = require_dm(state, req.token) {
+        return e;
+    }
+    let prompts = &mut state.game.as_mut().unwrap().prompts;
+    let before = prompts.len();
+    prompts.retain(|p| p.id != id);
+    if prompts.len() == before {
+        return Response::not_found();
+    }
+    save(state, storage);
+    Response::no_content()
+}
+
 fn list_maps(req: &Request, state: &AppState) -> Response {
     let ctx = match authenticate(state, req.token) {
         Ok(c) => c,
@@ -1318,8 +1467,13 @@ fn move_pin<S: Storage>(req: &Request, state: &mut AppState, storage: &mut S, ma
     let x = clamp_permille(body.x);
     let y = clamp_permille(body.y);
     let game = state.game.as_mut().unwrap();
-    // The pin's owner must be a real, joined member of the table.
-    if !game.users.iter().any(|u| u.id == body.user_id && u.joined) {
+    // The pin's owner must be a real member of the table. The DM may also place
+    // players who never joined from a device of their own (a shared-screen table).
+    if !game
+        .users
+        .iter()
+        .any(|u| u.id == body.user_id && (u.joined || ctx.is_dm))
+    {
         return Response::not_found();
     }
     let Some(map) = game.maps.iter_mut().find(|m| m.id == map_id) else {

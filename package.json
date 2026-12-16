@@ -7,7 +7,7 @@
     "frontend"
   ],
   "scripts": {
-    "dev": "bash scripts/dev.sh",
+    "dev": "ciabatta dev",
     "dev:web": "yarn workspace frontend dev",
     "dev:api": "cargo run -p host",
     "build": "yarn workspace frontend build",
